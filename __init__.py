@@ -17,7 +17,6 @@ ROOTDNA_MARKER = "root_dna.module.json"
 ROOTDNA_COUPLING = "rootdna_coupling.json"
 logger = logging.getLogger("FileWatchdog")
 if not logger.handlers:
-    # Debug is a fresh-session receipt, not an archaeological dig.
     handler = logging.FileHandler(PLUGIN_DIR / "fw_debug.log", mode="w", encoding="utf-8")
     handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
     logger.addHandler(handler); logger.setLevel(logging.DEBUG)
@@ -32,7 +31,7 @@ OUTPUT_PROFILES = (
     OutputProfile("fam_faces", "FAM Faces / CharGen", "FileWatchdog - FAM Faces Output", (), ("fam faces", "familiar faces"), (), "Retired output route. Existing FAM output is retained; new CharGen exports belong to Project Legacy."),
     OutputProfile("community_shaders", "Community Shaders", "FileWatchdog - Community Shaders Output", ("SKSE/Plugins/CommunityShaders",), ("community shaders",), ("CommunityShaders*.dll",), "Shader settings and cache bits."),
     OutputProfile("faster_file_copy", "Faster File Copy", "FileWatchdog - Faster File Copy Cache", ("SKSE/Plugins/FasterFileCopy_cache",), ("faster file copy", "fasterfilecopy"), ("FasterFileCopy*.dll",), "The chunky copy cache."),
-    OutputProfile("shader_cache", "Shader Cache", "FileWatchdog - Shader Cache", ("ShaderCache",), ("community shaders", "shader cache"), (), "Disposable shader cache."),
+    OutputProfile("shader_cache", "Community Shaders cache", "FileWatchdog - Community Shaders Output", ("ShaderCache",), ("community shaders", "shader cache"), (), "Community Shaders' disposable cache."),
     OutputProfile("cell_offsets", "Cell Offsets Cache", "FileWatchdog - Cell Offsets Cache", ("CellOffsets",), ("cell offsets", "grass control"), ("*GrassControl*.dll",), "Generated cell offsets."),
     OutputProfile("other_overwrite", "Other Overwrite files", "FileWatchdog - Other Overwrite Output", (), ("filewatchdog - other overwrite output",), (), "Everything still sitting in Overwrite, path preserved. No mystery deletes."),
 )
@@ -44,7 +43,7 @@ def _is_skyrim(paths):
     return "skyrim" in name or bool(root and ((root / "SkyrimSE.exe").is_file() or (root / "SkyrimVR.exe").is_file()))
 
 def _profiles_for(paths):
-    """Known generator recipes are Skyrim-only; the catch-all is for every game."""
+    """Return applicable output profiles."""
     return OUTPUT_PROFILES if _is_skyrim(paths) else (PROFILES_BY_KEY["other_overwrite"],)
 
 @dataclass
@@ -57,8 +56,6 @@ class RouteRow:
 class OrganizerPaths:
     def __init__(self, organizer):
         self.organizer = organizer
-        # Don't read the instance INI for runtime paths. Global installs and
-        # shared mod folders make that a stale map surprisingly often.
         self.mods, self.overwrite, profile = (self._api_path("modsPath"), self._api_path("overwritePath"),
                                               self._api_path("profilePath"))
         game_root = self._managed_game_root()
@@ -76,7 +73,7 @@ class OrganizerPaths:
         configured_game = self._managed_game_name() or "Unknown Game"
         self.game_name = "SkyrimSE" if configured_game == "Skyrim Special Edition" else configured_game
     def _managed_game_name(self):
-        """MO2 knows which game this instance owns. Ask it before config spelunking."""
+        """Read the managed game name."""
         try:
             game = self.organizer.managedGame()
             for attribute in ("gameName", "name"):
@@ -87,7 +84,7 @@ class OrganizerPaths:
             pass
         return ""
     def _api_path(self, method):
-        """Read one live MO2 path. No config fallback, no mystery guesses."""
+        """Read one path from MO2."""
         try:
             value = getattr(self.organizer, method)()
             if hasattr(value, "absolutePath"): value = value.absolutePath()
@@ -110,7 +107,7 @@ class OrganizerPaths:
         if not self.modlist_path.is_file(): return []
         return [line[1:].strip() for line in self.modlist_path.read_text(encoding="utf-8").splitlines() if line.startswith("+")]
     def listed_mods(self):
-        """Both enabled and disabled profile mods. Root payloads are often off."""
+        """Return enabled and disabled profile mods."""
         if not self.modlist_path.is_file(): return []
         return [(line[1:].strip(), line.startswith("+")) for line in self.modlist_path.read_text(encoding="utf-8").splitlines() if line[:1] in "+-" and line[1:].strip()]
     @property
@@ -129,14 +126,12 @@ class OrganizerPaths:
     def game_root(self):
         return self._game_root
     def game_executables(self):
-        """Main game EXE first; extra root EXEs are only process guards."""
+        """Return the managed game executable."""
         root = self.game_root
         if not root or not root.is_dir(): return ()
         compact = re.sub(r"[^a-z0-9]", "", self.game_name.lower())
         exact = root / (compact + ".exe")
         if compact and exact.is_file(): return (exact.name,)
-        # MO2 game names and executable stems usually agree. If they don't,
-        # don't make up a launcher binding—RootDNA can still discover roots.
         return ()
     def root_executables(self):
         root = self.game_root
@@ -201,7 +196,7 @@ def _binding_key(executable): return quote(executable, safe="")
 def _bound_output_mod(paths, executable):
     return _profile_ini(paths).get("custom_overwrites", _binding_key(executable), fallback="")
 def _write_output_overrides(paths, updates):
-    """Touch only [custom_overwrites]; MO2's geometry soup gets left alone."""
+    """Update MO2's custom_overwrites section."""
     path = paths.profile_settings_path; text = path.read_text(encoding="utf-8") if path.is_file() else ""
     newline = "\r\n" if "\r\n" in text else "\n"; lines = text.splitlines(keepends=True)
     start = next((i for i, line in enumerate(lines) if line.strip().lower() == "[custom_overwrites]"), None)
@@ -223,7 +218,7 @@ def _write_output_overrides(paths, updates):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("".join(lines[:start + 1] + rewritten + lines[end:]), encoding="utf-8", newline="")
 def _set_output_bindings(paths, executables, mod_name):
-    """Use MO2's actual per-profile output-mod setting. No fake junction plumbing."""
+    """Set MO2's per-profile output-mod setting."""
     ini = _profile_ini(paths)
     updates = {}
     for executable in executables:
@@ -246,8 +241,6 @@ def _clear_output_bindings(paths, executables, mod_name):
     if updates: _write_output_overrides(paths, updates)
     return bool(updates)
 def _runtime_executables(profile):
-    # These are the two real game launch entries in this instance. Everything
-    # else gets left alone until it has its own explicit output profile.
     return ("Start the Mayhem!", "SKSE") if profile.key == "skse_runtime" else ()
 def _has_link_parent(path): return any(_is_link(parent) for parent in path.parents)
 def _has_nested_link(path):
@@ -260,7 +253,6 @@ def _fingerprint(paths):
     try:
         stat = paths.modlist_path.stat(); bits = [f"{paths.game_identity()}:{paths.profile_name}:{stat.st_mtime_ns}:{stat.st_size}"]
     except OSError: bits = [f"{paths.profile_name}:missing"]
-    # Direct route stamps catch fresh Overwrite output without crawling its files.
     for profile in _profiles_for(paths):
         for route in profile.routes:
             try:
@@ -269,7 +261,7 @@ def _fingerprint(paths):
     return "|".join(bits)
 
 def _detected_profile_keys(paths):
-    """No active-mod rglob. Names plus direct SKSE filename checks are plenty."""
+    """Detect active output producers."""
     fingerprint = _fingerprint(paths)
     try:
         cache = json.loads(paths.cache_path.read_text(encoding="utf-8"))
@@ -288,7 +280,7 @@ def _detected_profile_keys(paths):
     return detected
 
 def _legacy_links(overwrite, manifest):
-    """Directory entries only; prune links and leave .bak history alone."""
+    """Find junctions below Overwrite."""
     found = []; known = set(manifest.routes)
     if not overwrite.is_dir(): return found
     for root, dirs, _files in os.walk(overwrite, topdown=True, followlinks=False):
@@ -310,21 +302,17 @@ def _build_rows(paths, manifest):
     rows = {}; detected = set(_detected_profile_keys(paths))
     for route in manifest.routes.values():
         profile = PROFILES_BY_KEY.get(route.profile); link, target = Path(route.link), Path(route.target)
+        if profile and profile.key == "skse_runtime": continue
         rows[(str(link), route.profile)] = RouteRow(route.profile, profile.title if profile else f"Unknown manifest profile ({route.profile})", link, target, "FW-owned", _row_status(paths, link, target, True, route.executables), True)
     for profile in _profiles_for(paths):
+        if profile.key == "skse_runtime": continue
         for route in profile.routes:
             link = paths.overwrite / route
-            # Runtime staging is a permanent MO2 bucket. It must still be
-            # visible when Overwrite is clean, otherwise its binding gets lost.
-            if profile.key != "skse_runtime" and profile.key not in detected and not link.exists(): continue
+            if profile.key not in detected and not link.exists(): continue
             key = (str(link), profile.key)
             if key not in rows:
-                # MO2 exposes a mod's root as Data. Keep SKSE routes as
-                # <FW mod>\SKSE\Plugins\..., never as a made-up folder name.
                 target = _output_mod_root(paths, profile) / route
                 rows[key] = RouteRow(profile.key, profile.title, link, target, "FW-owned", _row_status(paths, link, target, False, _runtime_executables(profile)))
-    # The catch-all preserves Overwrite's relative paths at the mod root, so it
-    # has no normal child route to discover. Give it a real return row anyway.
     other = PROFILES_BY_KEY["other_overwrite"]; other_root = _output_mod_root(paths, other)
     if other_root.is_dir() and any(item.is_file() and item.name.lower() != "meta.ini" for item in other_root.rglob("*")):
         rows[(str(paths.overwrite), other.key)] = RouteRow(other.key, other.title, paths.overwrite, other_root, "FW-owned", "restore available", True)
@@ -356,7 +344,7 @@ def _check_restore_collision(link, target, skipped=()):
         raise RuntimeError(f"Won't overwrite {len(conflicts)} different Overwrite file(s). First: {conflicts[0]}")
     return tuple(duplicates)
 def _move_tree(source, target, skipped=()):
-    """Move, never copy. Same-drive moves are renames; cross-drive is copy+delete."""
+    """Move a directory tree."""
     for root, dirs, files in os.walk(source):
         base = Path(root)
         for name in files:
@@ -374,11 +362,11 @@ def _prune_empty_dirs(root):
         except OSError: pass
     return removed
 def _prepare_fw_mod(paths, profile):
-    """Give MO2 a proper mod receipt, then park all FW outputs at profile bottom."""
+    """Create and register an output mod."""
     _output_mod_root(paths, profile).mkdir(parents=True, exist_ok=True)
     _sync_fw_mods(paths)
 def _migrate_runtime_staging_name(paths, manifest):
-    """One-time rename. Same files, same mapping, less misleading name."""
+    """Rename the legacy runtime output mod."""
     old_name = "FileWatchdog - SKSE Runtime Output"; new_name = _output_mod_name(paths, PROFILES_BY_KEY["skse_runtime"])
     old_root, new_root = paths.mods / old_name, paths.mods / new_name
     if old_root.is_dir() and not new_root.exists(): shutil.move(str(old_root), str(new_root))
@@ -426,7 +414,7 @@ def _remove_modlist_entry(paths, name):
 
 def _make_outputs_profile_specific(paths, manifest):
     if _uses_profile_output_names(paths): return "FW output mods already belong to this profile."
-    existing = [profile for profile in OUTPUT_PROFILES if (paths.mods / profile.mod_name).is_dir()]
+    existing = list({profile.mod_name: profile for profile in OUTPUT_PROFILES if (paths.mods / profile.mod_name).is_dir()}.values())
     foreign = sorted({profile_name for profile in existing for profile_name in _profiles_using_mod(paths, profile.mod_name) if profile_name != paths.profile_name}, key=str.lower)
     if foreign:
         raise RuntimeError("Shared FW output is still used by: " + ", ".join(foreign) + ". Nothing was changed.")
@@ -462,14 +450,14 @@ def _make_outputs_profile_specific(paths, manifest):
 
 def _update_output_layout(paths, manifest):
     if _uses_profile_output_names(paths): return "FW output mods are already profile-specific."
-    existing = [profile for profile in OUTPUT_PROFILES if (paths.mods / profile.mod_name).is_dir()]
+    existing = list({profile.mod_name: profile for profile in OUTPUT_PROFILES if (paths.mods / profile.mod_name).is_dir()}.values())
     foreign = sorted({profile_name for profile in existing for profile_name in _profiles_using_mod(paths, profile.mod_name) if profile_name != paths.profile_name}, key=str.lower)
     if foreign:
         return "Legacy FW output remains shared with: " + ", ".join(foreign) + ". FW left it untouched."
     return _make_outputs_profile_specific(paths, manifest)
 
 def _retire_obsolete_routes(paths, manifest):
-    """Drop any old manifest route whose profile no longer owns that path."""
+    """Remove obsolete manifest routes."""
     retired = []
     for route in list(manifest.routes.values()):
         profile = PROFILES_BY_KEY.get(route.profile)
@@ -492,7 +480,7 @@ def _prune_drained_overwrite_crumbs(paths, manifest):
         if not target.exists() and link.is_dir() and not _has_files(link):
             _prune_empty_dirs(link)
 def _prune_empty_fw_mods(paths, manifest):
-    """Generic cleanup for empty FW-made mods. No profile-name special cases."""
+    """Remove empty File Watchdog output mods."""
     bound = {value for _key, value in _profile_ini(paths).items("custom_overwrites")}
     active_roots = {str(root) for route in manifest.routes.values() if (root := _fw_mod_root(RouteRow(route.profile, "", Path(route.link), Path(route.target), "", "", True))) is not None}
     removed = []
@@ -517,13 +505,13 @@ def _prune_empty_fw_output_dirs(paths):
         if owned: removed += _prune_empty_dirs(root)
     return removed
 def _move_remaining_overwrite(paths, manifest):
-    """One explicit mop-up. Keep paths, leave Overwrite itself there and empty."""
+    """Move unclassified files to Other Output."""
     profile = PROFILES_BY_KEY["other_overwrite"]; target = _output_mod_root(paths, profile)
-    _prepare_fw_mod(paths, profile); target.mkdir(parents=True, exist_ok=True)
     files = [item for item in paths.overwrite.rglob("*") if item.is_file()]
     if not files:
         _prune_empty_dirs(paths.overwrite)
         return "Overwrite is already empty. Cleared its empty folder crumbs too."
+    _prepare_fw_mod(paths, profile); target.mkdir(parents=True, exist_ok=True)
     _check_restore_collision(paths.overwrite, target); _move_tree(paths.overwrite, target); _prune_empty_dirs(paths.overwrite)
     manifest.note(profile, paths.overwrite, target, "moved remaining Overwrite files")
     return f"Moved {len(files)} remaining Overwrite file(s) to {target}. Overwrite is empty now."
@@ -546,22 +534,25 @@ def _move_declared_path(paths, profile, source, target):
     _move_tree(source, target)
     return count
 def _final_cleanup(paths, manifest):
-    """Post-game mop-up: known routes first, then one honest home for leftovers."""
     messages = []
-    rows = sorted(_build_rows(paths, manifest), key=lambda row: len(row.link.parts))
-    for row in rows:
-        if row.legacy or row.profile == "other_overwrite" or not _has_files(row.link): continue
-        if not _route_is_current(paths, row): continue
-        parent = _managed_parent(manifest, row.link)
-        if parent: continue
-        messages.append(_make_route(paths, manifest, row))
+    detected = set(_detected_profile_keys(paths))
+    for profile in _profiles_for(paths):
+        if profile.key in {"skse_runtime", "other_overwrite"}: continue
+        if profile.key == "project_legacy" and profile.key not in detected: continue
+        for route in profile.routes:
+            source = paths.overwrite / route
+            if not source.is_file() and not _has_files(source): continue
+            target = _output_mod_root(paths, profile) / route
+            count = _move_declared_path(paths, profile, source, target)
+            manifest.note(profile, source, target, "moved out of Overwrite")
+            messages.append(f"Moved {count} file(s): {source} -> {target}")
     messages.append(_move_remaining_overwrite(paths, manifest))
     return "\n\n".join(messages)
 def _process_runtime_staging(paths, manifest):
-    """Post-game pass. Drain the MO2 bucket with moves, then keep it bound."""
+    """Sort Runtime Staging output."""
     staging = PROFILES_BY_KEY["skse_runtime"]
     staging_root = _output_mod_root(paths, staging)
-    _set_output_bindings(paths, _runtime_executables(staging), _output_mod_name(paths, staging))
+    if not staging_root.is_dir(): return "Runtime staging is not bound. Normal Overwrite routing is active."
     messages = []; moved = 0
     detected = set(_detected_profile_keys(paths))
     logger.info(f"FW staging scan: profile={paths.profile_name}; root={staging_root}; detected={sorted(detected)}")
@@ -579,9 +570,6 @@ def _process_runtime_staging(paths, manifest):
     leftovers = [item for item in staging_root.rglob("*") if item.is_file() and item.name.lower() != "meta.ini"]
     if leftovers:
         other = PROFILES_BY_KEY["other_overwrite"]; target = _output_mod_root(paths, other)
-        # meta.ini is MO2's receipt for the staging bucket, not runtime output.
-        # Check the real destination (not staging backwards like a dingus), then
-        # leave that receipt behind while draining everything else.
         _prepare_fw_mod(paths, other); _check_restore_collision(target, staging_root, ("meta.ini",))
         _move_tree(staging_root, target, ("meta.ini",)); moved += len(leftovers)
         manifest.note(other, staging_root, target, "moved unclassified runtime staging files")
@@ -589,7 +577,8 @@ def _process_runtime_staging(paths, manifest):
     _prune_empty_dirs(staging_root)
     meta = staging_root / "meta.ini"
     try:
-        if staging_root.is_dir() and not any(item.is_file() and item.name.lower() != "meta.ini" for item in staging_root.rglob("*")):
+        bound = {value for _key, value in _profile_ini(paths).items("custom_overwrites")}
+        if staging_root.name not in bound and staging_root.is_dir() and not any(item.is_file() and item.name.lower() != "meta.ini" for item in staging_root.rglob("*")):
             _prune_empty_dirs(staging_root)
             if meta.is_file() and "FW-owned generated runtime output" in meta.read_text(encoding="utf-8"):
                 meta.unlink(); staging_root.rmdir()
@@ -598,6 +587,13 @@ def _process_runtime_staging(paths, manifest):
     crumbs = _prune_empty_fw_output_dirs(paths)
     if crumbs: messages.append(f"Removed {crumbs} empty File Watchdog folder(s).")
     return "\n\n".join(messages) if messages else "Runtime staging is empty. Good. It stays bound for the next game run."
+
+def _clear_missing_runtime_binding(paths):
+    staging = PROFILES_BY_KEY["skse_runtime"]
+    name = _output_mod_name(paths, staging)
+    if not _output_mod_root(paths, staging).is_dir() and _clear_output_bindings(paths, _runtime_executables(staging), name):
+        logger.info("Cleared stale FW runtime staging binding for %s", paths.profile_name)
+
 def _reconcile_other_output(paths, manifest):
     other = PROFILES_BY_KEY["other_overwrite"]
     other_root = _output_mod_root(paths, other)
@@ -621,21 +617,19 @@ def _fw_owned(root):
     except OSError: return False
 
 def _cleanup_fw_sources(paths):
-    listed = set()
-    try:
-        listed = {line[1:].strip() for line in paths.modlist_path.read_text(encoding="utf-8").splitlines() if line[:1] in "+-"}
-    except OSError: pass
     current = {_output_mod_name(paths, profile) for profile in OUTPUT_PROFILES}
     legacy = {profile.mod_name for profile in OUTPUT_PROFILES} | {"FileWatchdog - SKSE Runtime Output"}
     sources = [root for profile in OUTPUT_PROFILES if (root := _output_mod_root(paths, profile)).is_dir() and _fw_owned(root)]
     for root in paths.mods.iterdir():
         if not root.is_dir() or not _fw_owned(root) or root.name in current: continue
-        if root.name in listed or root.name in legacy and not _profiles_using_mod(paths, root.name) - {paths.profile_name}:
+        if root.name in legacy and not _profiles_using_mod(paths, root.name) - {paths.profile_name}:
             sources.append(root)
     return sorted({root.resolve() for root in sources}, key=lambda item: item.name.lower())
 
 def _remove_drained_fw_source(paths, root):
     try:
+        bound = {value for _key, value in _profile_ini(paths).items("custom_overwrites")}
+        if root.name in bound: return False
         _prune_empty_dirs(root)
         meta = root / "meta.ini"
         if not root.is_dir() or any(item.is_file() and item.name.lower() != "meta.ini" for item in root.rglob("*")): return False
@@ -673,7 +667,7 @@ def _cleanup_fw(paths, manifest):
     summary = f"Cleanup FW moved {moved} file(s) into this profile's FW outputs."
     return "\n".join((summary, *messages))
 def _sync_fw_mods(paths):
-    """Keep existing FW output mods in MO2's Output block without creating any."""
+    """Keep File Watchdog outputs in MO2's Output block."""
     managed_profiles = [item for item in OUTPUT_PROFILES if _output_mod_root(paths, item).is_dir()]
     for item in managed_profiles:
         meta = _output_mod_root(paths, item) / "meta.ini"
@@ -689,15 +683,11 @@ def _sync_fw_mods(paths):
     lines = paths.modlist_path.read_text(encoding="utf-8").splitlines()
     fw_lines = [line for line in lines if line[:1] in "+-" and line[1:].strip() in names]
     present = {line[1:].strip() for line in fw_lines}
-    # New FW output mods start enabled. Existing entries keep the user's exact
-    # order and enabled state; this manager doesn't get to rearrange their desk.
+    # Preserve existing order and enabled state.
     fw_lines.extend(f"+{_output_mod_name(paths, item)}" for item in OUTPUT_PROFILES
                     if _output_mod_name(paths, item) in names and _output_mod_name(paths, item) not in present)
-    # Empty FW mods get deleted on restore. Their stale modlist entry goes too,
-    # otherwise MO2 will keep showing a dead thing like a bad houseplant.
+    # Drop stale FW entries.
     kept = [line for line in lines if not (line[:1] in "+-" and line[1:].strip() in all_fw_names)]
-    # MO2 serializes the visual list backwards. FW-owned mods get re-inserted right
-    # after EOL, which is where the output block lives.
     boundary = next((index + 1 for index, line in enumerate(kept)
                      if line[1:].strip() == "End of List_separator"), 0)
     paths.modlist_path.write_text("\n".join(kept[:boundary] + fw_lines + kept[boundary:]) + "\n", encoding="utf-8")
@@ -708,11 +698,8 @@ def _refresh_mo2(paths):
     except TypeError:
         paths.organizer.refresh()
     except Exception as exc:
-        # The file action succeeded; a stale panel isn't reason to lie about it.
         logger.warning("MO2 refresh did not run cleanly: %s", exc)
 def _fw_running_processes(paths):
-    # Any EXE sitting in the active game root can own this VFS. Don't do
-    # file surgery underneath it just because this isn't a Bethesda install.
     names = list(paths.root_executables())
     if not names: return []
     try: listing = subprocess.check_output(["tasklist", "/FO", "CSV", "/NH"], text=True, creationflags=0x08000000).lower()
@@ -720,7 +707,7 @@ def _fw_running_processes(paths):
     return [name for name in names if f'"{name.lower()}"' in listing]
 @contextmanager
 def _fw_mutation(paths):
-    """No folder surgery while the game owns the VFS, or another FW owns us."""
+    """Guard File Watchdog mutations."""
     running = _fw_running_processes(paths)
     if running: raise RuntimeError("FW won't move output while this is running: " + ", ".join(running))
     lock = paths.data_dir / "fw_operation.lock"; lock.parent.mkdir(parents=True, exist_ok=True)
@@ -733,7 +720,7 @@ def _fw_mutation(paths):
         try: lock.unlink()
         except OSError: pass
 def _rootdna_module_dir():
-    """Find separately shipped RootDNA by its marker, not its folder name."""
+    """Find a separately installed RootDNA module."""
     plugin_root = PLUGIN_DIR.parent
     candidates = [plugin_root / "root_dna"]
     try:
@@ -769,7 +756,7 @@ def _set_rootdna_coupled(module_dir, coupled):
 
 
 def _rootdna_panel(paths, parent, module_dir):
-    """Load RootDNA only after a user explicitly couples the two tools."""
+    """Load the RootDNA panel."""
     try:
         marker = json.loads((module_dir / ROOTDNA_MARKER).read_text(encoding="utf-8"))
         if marker.get("module") != "RootDNA" or marker.get("api") != 1: return None
@@ -783,7 +770,7 @@ def _rootdna_panel(paths, parent, module_dir):
         logger.warning("RootDNA module was ignored: %s", exc)
         return None
 def _managed_parent(manifest, link):
-    """Find a live FW route that already owns this child path."""
+    """Find a managed parent route."""
     for route in manifest.routes.values():
         parent = Path(route.link)
         if parent == link: continue
@@ -799,7 +786,7 @@ def _route_is_current(paths, row):
     except ValueError: return False
     return route in {item.lower() for item in profile.routes}
 def _absorb_skse_children(paths, manifest, root_target):
-    """Whole-SKSE wins. Fold earlier narrow FW outputs into that one home."""
+    """Fold child SKSE routes into a parent route."""
     root_link = paths.overwrite / "SKSE"; children = {}; known = {str(Path(route.target)): route for route in manifest.routes.values()}; descendant_routes = []
     for route in list(manifest.routes.values()):
         child_link = Path(route.link)
@@ -809,9 +796,6 @@ def _absorb_skse_children(paths, manifest, root_target):
         descendant_routes.append(route)
         child_target = Path(route.target)
         if child_target.is_dir(): children[str(child_target)] = (route, child_link, child_target, root_target / relative)
-    # A previous select-all run may have made a real FW mod then overwritten
-    # its manifest slot with a second profile using the same Overwrite route.
-    # The marker is our receipt, so fold those orphaned FW folders too.
     for profile in OUTPUT_PROFILES:
         if profile.key == "skse_runtime": continue
         for route_text in profile.routes:
@@ -824,7 +808,6 @@ def _absorb_skse_children(paths, manifest, root_target):
             if owned and child_target.is_dir():
                 route = known.get(str(child_target), ManagedRoute(profile.key, str(child_link), str(child_target)))
                 children[str(child_target)] = (route, child_link, child_target, root_target / relative)
-    # Check everything before we touch anything. Half a merge is still a mess.
     for _route, _link, child_target, destination in children.values(): _check_restore_collision(destination, child_target)
     notes = []
     removed_links = set()
@@ -835,8 +818,6 @@ def _absorb_skse_children(paths, manifest, root_target):
         if profile:
             row = RouteRow(route.profile, profile.title, child_link, child_target, "FW-owned", "folded", True)
             notes.append(_remove_empty_fw_mod(paths, row, manifest).strip())
-    # Cull the redundant records too, even when a previous run only created
-    # empty folders. The whole route owns all of SKSE now.
     for route in descendant_routes:
         child_link, child_target = Path(route.link), Path(route.target)
         if str(child_link) not in removed_links:
@@ -877,8 +858,6 @@ def _restore(paths, row, manifest):
     if _has_link_parent(row.link): raise RuntimeError(f"{row.link} is covered by a parent junction. Restore the parent route instead.")
     if _is_link(row.link):
         if not _same_target(row.link, row.target): raise RuntimeError(f"{row.link} changed since the scan. Leaving it alone.")
-        # Before unlinking, link and target are the same directory, so comparing
-        # them would report every file as a fake collision.
         row.link.rmdir()
         if row.link.exists(): raise RuntimeError(f"{row.link} reappeared while restoring. Leaving it alone.")
     elif row.legacy or row.target_type != "FW-owned":
@@ -919,7 +898,7 @@ def _fw_mod_root(row):
             return row.target.parents[len(route_parts) - 1]
     return None
 def _remove_empty_fw_mod(paths, row, manifest):
-    """Remove only an empty, marker-owned FW mod after the last route is gone."""
+    """Remove an empty File Watchdog output mod."""
     if row.legacy or any(route.profile == row.profile for route in manifest.routes.values()): return ""
     mod_root = _fw_mod_root(row)
     if mod_root is None: return ""
@@ -942,7 +921,7 @@ def _unlink_and_remove(paths, row, manifest):
     if empty_mods: cleanup.append("Removed empty FW mod(s): " + ", ".join(empty_mods) + ".")
     return " ".join(part for part in (restored + removed, *cleanup) if part)
 def _file_index(root, limit=500):
-    """Exact route preview only. Big cache trees get a sane visible cap."""
+    """Build a capped route preview."""
     result = {}
     if not root.is_dir(): return result, False
     for base, _dirs, files in os.walk(root):
@@ -1054,8 +1033,7 @@ class FileWatchdogWindow(QDialog):
             selected = f"background: {rainbow}; color: #101018; border: 2px solid #ffffff; border-top-color: #ffffff; border-left-color: #ffe7fb; border-right-color: #a76bea; border-bottom-color: #633785;"
         else:
             selected = f"background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 {hover}, stop:0.48 #171d27, stop:1 #0e1118); color: {text}; border: 2px solid {accent}; border-top-color: {text}; border-left-color: {accent}; border-right-color: #241138; border-bottom-color: #160a22;"
-        # Static bevel: visible at rest, brightened on hover. Rainbow stays
-        # reserved for the active tab so the eye has one obvious landing spot.
+        # Keep the rainbow reserved for the active tab.
         button_base = "background:qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #62417d, stop:.08 #3c2850, stop:.48 #21162b, stop:1 #130b1b); color:#eee7f8; border:2px solid #7e45ad; border-top-color:#e7c9ff; border-left-color:#bd83ea; border-right-color:#4b236e; border-bottom-color:#160a22; padding:3px 8px;"
         hover_fill = f"background: {rainbow}; color: #101018;" if name == "Rainbow" else f"background: {hover}; color: {text};"
         header_base = "background:qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #5a3a70, stop:.10 #352246, stop:.52 #21162b, stop:1 #120a19); color:#eee7f8; border:1px solid #7e45ad; padding:5px; font-weight:bold;"
@@ -1191,40 +1169,53 @@ class FileWatchdogWindow(QDialog):
         self._set_status(f"Opening target: {target}" if QDesktopServices.openUrl(QUrl.fromLocalFile(str(target))) else f"Couldn't open target: {target}", (target,))
 
 class FileWatchdogPlugin(mobase.IPluginTool):
-    def __init__(self): super().__init__(); self._organizer: Optional[mobase.IOrganizer] = None
-    def init(self, organizer): self._organizer = organizer; logger.info(f"File Watchdog 4.2.1 loaded from {Path(__file__).resolve()}"); return True
+    def __init__(self): super().__init__(); self._organizer: Optional[mobase.IOrganizer] = None; self._runs_hooked = False
+    def init(self, organizer):
+        self._organizer = organizer
+        try: _clear_missing_runtime_binding(OrganizerPaths(organizer))
+        except Exception as exc: logger.warning("Could not clear stale FW runtime binding: %s", exc)
+        try:
+            self._runs_hooked = bool(organizer.onFinishedRun(self._on_finished_run))
+        except Exception as exc: logger.warning("Could not register game-close hook: %s", exc)
+        logger.info(f"File Watchdog 4.3.1 loaded from {Path(__file__).resolve()}")
+        return True
     def name(self): return "FileWatchdog"
     def author(self): return "SkyGen"
     def description(self): return "Routes known generated output into dedicated File Watchdog mods."
-    def version(self): return mobase.VersionInfo("4.2.1", mobase.VersionScheme.DISCOVER)
+    def version(self): return mobase.VersionInfo("4.3.1", mobase.VersionScheme.DISCOVER)
     def isActive(self): return True
     def settings(self): return []
     def displayName(self): return "File Watchdog"
     def tooltip(self): return "Inspect, create, recover, or unlink narrow FW output routes"
     def icon(self): return QIcon()
     def group(self): return mobase.PluginSettingGroup.Tools
+    def _on_finished_run(self, application, exit_code=0):
+        try:
+            paths = OrganizerPaths(self._organizer)
+            app_name = Path(str(application)).name.lower()
+            game_names = {name.lower() for name in paths.game_executables()} | {"skse64_loader.exe", "sksevr_loader.exe"}
+            if app_name not in game_names: return
+            manifest = RouteManifest(paths.manifest_path, paths.game_identity())
+            if manifest.conflict: raise RuntimeError(manifest.conflict)
+            with _fw_mutation(paths):
+                notes = []
+                staging_note = _process_runtime_staging(paths, manifest)
+                if staging_note != "Runtime staging is empty. Good. It stays bound for the next game run.": notes.append(staging_note)
+                cleanup_note = _final_cleanup(paths, manifest)
+                if cleanup_note != "Overwrite is already empty. Cleared its empty folder crumbs too.": notes.append(cleanup_note)
+                _retire_obsolete_routes(paths, manifest); _prune_drained_overwrite_crumbs(paths, manifest); _prune_empty_fw_mods(paths, manifest); _prune_empty_fw_output_dirs(paths); _sync_fw_mods(paths)
+                logger.info("Game finished (%s). %s", exit_code, " ".join(notes) if notes else "No FW output to sort.")
+        except Exception as exc:
+            logger.exception("Game-close FW cleanup failed: %s", exc)
     def display(self):
         try:
             if self._organizer is None: raise RuntimeError("MO2 handed FW an empty leash somehow.")
             paths = OrganizerPaths(self._organizer); manifest = RouteManifest(paths.manifest_path, paths.game_identity())
             if manifest.conflict: raise RuntimeError(manifest.conflict)
-            with _fw_mutation(paths):
-                _migrate_runtime_staging_name(paths, manifest)
-                notes = [_update_output_layout(paths, manifest)]
-                recovered_note = _reconcile_other_output(paths, manifest)
-                if recovered_note: notes.append(recovered_note)
-                staging_note = _process_runtime_staging(paths, manifest)
-                if staging_note != "Runtime staging is empty. Good. It stays bound for the next game run.": notes.append(staging_note)
-                cleanup_note = _final_cleanup(paths, manifest)
-                if cleanup_note != "Overwrite is already empty. Cleared its empty folder crumbs too.": notes.append(cleanup_note)
-                startup_note = "\n\n".join(notes)
-                logger.info(startup_note)
-                _retire_obsolete_routes(paths, manifest); _prune_drained_overwrite_crumbs(paths, manifest); _prune_empty_fw_mods(paths, manifest); _prune_empty_fw_output_dirs(paths); _sync_fw_mods(paths)
+            startup_note = "Scanned current Overwrite and FW outputs. Nothing moved until you tell it to."
+            logger.info(startup_note)
             window = FileWatchdogWindow(paths, manifest, startup_note=startup_note); window.exec()
-            # RootDNA owns its own filesystem operations, but MO2 still needs
-            # the same close-time refresh FW uses for created/removed output
-            # mods.  Otherwise a successful RootDNA deploy is invisible in
-            # the left pane until the user manually reloads MO2.
+            # Refresh MO2 after RootDNA changes output mods.
             if window.changed or getattr(getattr(window, "rootdna_panel", None), "changed", False): _refresh_mo2(paths)
         except Exception as exc:
             logger.exception(f"FW window failed: {exc}")
